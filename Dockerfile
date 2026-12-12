@@ -18,7 +18,7 @@ COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build go build -ldflags="-w -s" -o /bin/app
 
 # Stage 2: Minimal runtime container
-FROM alpine:3.21
+FROM alpine:3.24
 
 # Copy only the compiled binary
 COPY --from=builder /bin/app /app
