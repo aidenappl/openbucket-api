@@ -35,7 +35,7 @@ actual storage lives in `openbucket-go` instances (`cdn.appleby.cloud`,
 
 - **Router:** `github.com/gorilla/mux`, with nested subrouters: `/core/v1/` → `/{sessionId}`.
 - **SQL:** `Masterminds/squirrel` aliased `sq` over `database/sql` + MySQL driver. **No ORM.**
-- **AWS SDK:** `github.com/aws/aws-sdk-go` — S3 operations against the instance endpoints.
+- **AWS SDK:** `github.com/aws/aws-sdk-go-v2` (`service/s3`) — S3 operations against the instance endpoints. Path-style, checksums only when required (v2 defaults would break S3-compatible servers), `x-amz-meta-*` keys canonicalised in `GetObjectHead` (the web console reads `Metadata.Acl`).
 - **JWT:** `github.com/golang-jwt/jwt/v5`, signed with `OB_JWT_SIGNING_KEY` (**distinct from
   any SSO provider's key**).
 - **Secrets:** config is loaded from **Keyring** at startup via `env.Init()`.

@@ -9,15 +9,16 @@ import (
 	"strings"
 
 	"github.com/aidenappl/openbucket-api/timing"
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 // Contents is one level of a bucket: the sub-folders (common prefixes) and
 // the objects directly under a prefix.
 type Contents struct {
-	Folders []string     `json:"folders"`
-	Objects []*s3.Object `json:"objects"`
+	Folders []string        `json:"folders"`
+	Objects []*types.Object `json:"objects"`
 }
 
 // ListContents lists one level under prefix — folders and objects — in a
@@ -51,7 +52,7 @@ func ListContents(ctx context.Context, bucket, prefix, cursor string) (contents 
 		prefix += "/"
 	}
 
-	contents = Contents{Folders: []string{}, Objects: []*s3.Object{}}
+	contents = Contents{Folders: []string{}, Objects: []*types.Object{}}
 	count, last := 0, ""
 	input := &s3.ListObjectsV2Input{
 		Bucket:    aws.String(bucket),
@@ -62,7 +63,7 @@ func ListContents(ctx context.Context, bucket, prefix, cursor string) (contents 
 		input.StartAfter = aws.String(after)
 	}
 
-	err = s3Client.ListObjectsV2PagesWithContext(ctx, input, func(page *s3.ListObjectsV2Output, lastPage bool) bool {
+	err = listPages(ctx, s3Client, input, func(page *s3.ListObjectsV2Output, lastPage bool) bool {
 		for _, e := range mergeEntries(page, prefix) {
 			if count == MaxListEntries {
 				next = encodeCursor(last)
@@ -94,7 +95,7 @@ func ListContents(ctx context.Context, bucket, prefix, cursor string) (contents 
 
 type entry struct {
 	key    string
-	object *s3.Object // nil for a common prefix
+	object *types.Object // nil for a common prefix
 }
 
 // mergeEntries returns a page's common prefixes and objects as one stream in
@@ -102,12 +103,13 @@ type entry struct {
 func mergeEntries(page *s3.ListObjectsV2Output, prefix string) []entry {
 	out := make([]entry, 0, len(page.CommonPrefixes)+len(page.Contents))
 	for _, cp := range page.CommonPrefixes {
-		if cp != nil && cp.Prefix != nil {
+		if cp.Prefix != nil {
 			out = append(out, entry{key: *cp.Prefix})
 		}
 	}
-	for _, o := range page.Contents {
-		if o != nil && o.Key != nil && *o.Key != prefix {
+	for i := range page.Contents {
+		o := &page.Contents[i]
+		if o.Key != nil && *o.Key != prefix {
 			out = append(out, entry{key: *o.Key, object: o})
 		}
 	}

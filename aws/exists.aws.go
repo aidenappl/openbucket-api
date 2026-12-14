@@ -5,9 +5,9 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/awserr"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 // ErrDestinationExists is returned by RenameObject / RenameFolder when the
@@ -19,22 +19,38 @@ import (
 var ErrDestinationExists = errors.New("destination already exists")
 
 // objectExists reports whether key exists in bucket.
-func objectExists(ctx context.Context, c *s3.S3, bucket, key string) (bool, error) {
-	_, err := c.HeadObjectWithContext(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+func objectExists(ctx context.Context, c *s3.Client, bucket, key string) (bool, error) {
+	_, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	if err == nil {
 		return true, nil
 	}
-	var rf awserr.RequestFailure
-	if errors.As(err, &rf) && rf.StatusCode() == http.StatusNotFound {
+	var rf *awshttp.ResponseError
+	if errors.As(err, &rf) && rf.HTTPStatusCode() == http.StatusNotFound {
 		return false, nil
 	}
 	return false, err
 }
 
 // prefixInUse reports whether any key starts with prefix.
-func prefixInUse(ctx context.Context, c *s3.S3, bucket, prefix string) (bool, error) {
-	out, err := c.ListObjectsV2WithContext(ctx, &s3.ListObjectsV2Input{
-		Bucket: aws.String(bucket), Prefix: aws.String(prefix), MaxKeys: aws.Int64(1),
+// listPages walks ListObjectsV2 pages like SDK v1's ListObjectsV2Pages: fn
+// gets each page and whether it is the last, and returns false to stop.
+func listPages(ctx context.Context, c *s3.Client, in *s3.ListObjectsV2Input, fn func(*s3.ListObjectsV2Output, bool) bool) error {
+	p := s3.NewListObjectsV2Paginator(c, in)
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return err
+		}
+		if !fn(page, !p.HasMorePages()) {
+			return nil
+		}
+	}
+	return nil
+}
+
+func prefixInUse(ctx context.Context, c *s3.Client, bucket, prefix string) (bool, error) {
+	out, err := c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		Bucket: aws.String(bucket), Prefix: aws.String(prefix), MaxKeys: aws.Int32(1),
 	})
 	if err != nil {
 		return false, err

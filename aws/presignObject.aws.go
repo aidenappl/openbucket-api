@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 func PresignObject(ctx context.Context, bucket, key string, expiration int64) (string, error) {
@@ -20,16 +20,15 @@ func PresignObject(ctx context.Context, bucket, key string, expiration int64) (s
 		expiration = 3600 // Default to 1 hour if not specified or invalid
 	}
 
-	req, _ := s3Client.GetObjectRequest(&s3.GetObjectInput{
+	req, err := s3.NewPresignClient(s3Client).PresignGetObject(context.WithoutCancel(ctx), &s3.GetObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
-	})
+	}, s3.WithPresignExpires(time.Duration(expiration)*time.Second))
 
 	// Generate a presigned URL valid for the specified expiration time
-	urlStr, err := req.Presign(time.Duration(expiration) * time.Second)
 	if err != nil {
 		return "", fmt.Errorf("failed to sign request: %w", err)
 	}
 
-	return urlStr, nil
+	return req.URL, nil
 }
