@@ -2,12 +2,13 @@ package aws
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/awserr"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 )
 
 type UploadRequest struct {
@@ -35,18 +36,17 @@ func Upload(ctx context.Context, req UploadRequest) error {
 		input.ContentType = aws.String(req.ContentType)
 	}
 
-	request, _ := s3Client.PutObjectRequest(input)
-
 	if req.Overwrite != nil && !*req.Overwrite {
-		request.HTTPRequest.Header.Set("If-None-Match", "*")
+		input.IfNoneMatch = aws.String("*")
 	}
 
-	err = request.Send()
+	_, err = s3Client.PutObject(context.WithoutCancel(ctx), input)
 
 	if err != nil {
-		if aerr, ok := err.(awserr.Error); ok {
-			fmt.Println("AWS Error Code:", aerr.Code())
-			fmt.Println("AWS Error Message:", aerr.Message())
+		var aerr smithy.APIError
+		if errors.As(err, &aerr) {
+			fmt.Println("AWS Error Code:", aerr.ErrorCode())
+			fmt.Println("AWS Error Message:", aerr.ErrorMessage())
 		}
 		return fmt.Errorf("failed to upload file: %w", err)
 	}

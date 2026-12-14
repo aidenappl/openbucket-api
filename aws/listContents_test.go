@@ -33,7 +33,11 @@ func fakeStorage(t *testing.T, keys []string, pageSize int) (*httptest.Server, *
 			b, _ := base64.RawURLEncoding.DecodeString(tok)
 			after = string(b)
 		}
-		var body strings.Builder
+		// Grouped like S3 and openbucket-go (encoding/xml slices): every
+		// <Contents>, then every <CommonPrefixes>. SDK v2's decoder keeps only the
+		// last contiguous run of a flattened list, so interleaving would drop
+		// entries no real server sends.
+		var body, cpBody strings.Builder
 		emitted, last, lastCP, truncated := 0, "", "", false
 		for _, k := range keys {
 			if !strings.HasPrefix(k, prefix) {
@@ -51,7 +55,7 @@ func fakeStorage(t *testing.T, keys []string, pageSize int) (*httptest.Server, *
 				break
 			}
 			if isCP {
-				fmt.Fprintf(&body, "<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>", entry)
+				fmt.Fprintf(&cpBody, "<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>", entry)
 				lastCP = entry
 			} else {
 				fmt.Fprintf(&body, `<Contents><Key>%s</Key><ETag>"e"</ETag><Size>1</Size></Contents>`, k)
@@ -65,7 +69,7 @@ func fakeStorage(t *testing.T, keys []string, pageSize int) (*httptest.Server, *
 		}
 		w.Header().Set("Content-Type", "application/xml")
 		fmt.Fprintf(w, `<ListBucketResult><IsTruncated>%t</IsTruncated>%s%s<KeyCount>%d</KeyCount></ListBucketResult>`,
-			truncated, next, body.String(), emitted)
+			truncated, next, body.String()+cpBody.String(), emitted)
 	}))
 	t.Cleanup(srv.Close)
 	return srv, &calls

@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/aidenappl/openbucket-api/structs"
-	"github.com/aws/aws-sdk-go/aws/session"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 // Session cache with 5-minute TTL
@@ -50,7 +50,7 @@ func InvalidateSession(sessionID int64) {
 
 // AWS Session cache with 5-minute TTL
 type awsSessionCacheEntry struct {
-	sess      *session.Session
+	sess      *s3.Client
 	expiresAt time.Time
 }
 
@@ -61,7 +61,7 @@ var (
 )
 
 // GetAWSSession retrieves a cached AWS session by session ID
-func GetAWSSession(sessionID int64) (*session.Session, bool) {
+func GetAWSSession(sessionID int64) (*s3.Client, bool) {
 	awsSessionCacheMu.RLock()
 	entry, ok := awsSessionCache[sessionID]
 	awsSessionCacheMu.RUnlock()
@@ -72,7 +72,7 @@ func GetAWSSession(sessionID int64) (*session.Session, bool) {
 }
 
 // SetAWSSession caches an AWS session with the configured TTL
-func SetAWSSession(sessionID int64, sess *session.Session) {
+func SetAWSSession(sessionID int64, sess *s3.Client) {
 	awsSessionCacheMu.Lock()
 	awsSessionCache[sessionID] = &awsSessionCacheEntry{
 		sess:      sess,

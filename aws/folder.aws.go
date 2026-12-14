@@ -3,11 +3,12 @@ package aws
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/awserr"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 )
 
 // CreateFolder safely creates a "folder" (prefix object) in a bucket without overwriting.
@@ -22,7 +23,7 @@ func CreateFolder(ctx context.Context, bucket, folder string) error {
 	}
 
 	// Step 1: Check if it already exists
-	_, err = s3Client.HeadObject(&s3.HeadObjectInput{
+	_, err = s3Client.HeadObject(context.WithoutCancel(ctx), &s3.HeadObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(folder),
 	})
@@ -32,12 +33,13 @@ func CreateFolder(ctx context.Context, bucket, folder string) error {
 	}
 
 	// If it's a real error other than "NotFound", propagate it
-	if aerr, ok := err.(awserr.Error); !ok || aerr.Code() != "NotFound" {
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode() != "NotFound" {
 		return fmt.Errorf("error checking folder existence: %w", err)
 	}
 
 	// Step 2: Upload the zero-byte "folder" object
-	_, err = s3Client.PutObject(&s3.PutObjectInput{
+	_, err = s3Client.PutObject(context.WithoutCancel(ctx), &s3.PutObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(folder),
 		Body:   bytes.NewReader([]byte{}),

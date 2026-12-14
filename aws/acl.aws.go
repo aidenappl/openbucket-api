@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 var (
@@ -34,10 +35,10 @@ func ModifyObjectACL(ctx context.Context, bucket, key string, acl string) error 
 		return fmt.Errorf("failed to create AWS session: %v", err)
 	}
 
-	_, err = s3Client.PutObjectAcl(&s3.PutObjectAclInput{
+	_, err = s3Client.PutObjectAcl(context.WithoutCancel(ctx), &s3.PutObjectAclInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
-		ACL:    aws.String(acl),
+		ACL:    types.ObjectCannedACL(acl),
 	})
 	if err != nil {
 		return err
@@ -60,7 +61,7 @@ func GetObjectACL(ctx context.Context, bucket, key string) (*s3.GetObjectAclOutp
 		return nil, fmt.Errorf("failed to create AWS session: %v", err)
 	}
 
-	output, err := s3Client.GetObjectAcl(&s3.GetObjectAclInput{
+	output, err := s3Client.GetObjectAcl(context.WithoutCancel(ctx), &s3.GetObjectAclInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
 	})

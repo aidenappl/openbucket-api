@@ -6,8 +6,9 @@ import (
 	"strings"
 
 	"github.com/aidenappl/openbucket-api/timing"
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 func stripQuotes(s string) string {
@@ -27,7 +28,7 @@ const MaxListEntries = 10000
 // ⚠️ It used to stop at the first page whenever the storage server returned no
 // continuation token — openbucket-go never did (fixed in openbucket-go), so
 // folders silently stopped at 1000 entries.
-func ListObjects(ctx context.Context, bucket, prefix string) (objects []*s3.Object, truncated bool, err error) {
+func ListObjects(ctx context.Context, bucket, prefix string) (objects []*types.Object, truncated bool, err error) {
 	defer timing.Track(ctx, "storage")()
 
 	s3Client, err := GetS3Client(ctx)
@@ -46,9 +47,10 @@ func ListObjects(ctx context.Context, bucket, prefix string) (objects []*s3.Obje
 		Delimiter: aws.String("/"),    // Only list items directly in the folder, not recursively
 	}
 
-	err = s3Client.ListObjectsV2Pages(input, func(page *s3.ListObjectsV2Output, lastPage bool) bool {
-		for _, item := range page.Contents {
-			if item != nil && item.Key != nil {
+	err = listPages(context.WithoutCancel(ctx), s3Client, input, func(page *s3.ListObjectsV2Output, lastPage bool) bool {
+		for i := range page.Contents {
+			item := &page.Contents[i]
+			if item.Key != nil {
 				// Exclude the folder key itself if present
 				if *item.Key != prefix {
 					if item.ETag != nil {

@@ -5,13 +5,22 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 // RenameObject moves sourceKey to destinationKey (copy, confirm, delete). An
 // existing destination is ErrDestinationExists unless overwrite is set.
+// SDK v1's WaitUntilObjectExists polled every 5s, 20 times. Keep that timing.
+const objectExistsMaxWait = 100 * time.Second
+
+func objectExistsWaiterOptions(o *s3.ObjectExistsWaiterOptions) {
+	o.MinDelay = 5 * time.Second
+	o.MaxDelay = 5 * time.Second
+}
+
 func RenameObject(ctx context.Context, bucket, sourceKey, destinationKey string, overwrite bool) error {
 	// Reject renaming folders (by convention, keys ending in '/')
 	if strings.HasSuffix(sourceKey, "/") {
@@ -37,7 +46,7 @@ func RenameObject(ctx context.Context, bucket, sourceKey, destinationKey string,
 	}
 
 	// Step 1: Copy the object
-	_, err = s3Client.CopyObject(&s3.CopyObjectInput{
+	_, err = s3Client.CopyObject(context.WithoutCancel(ctx), &s3.CopyObjectInput{
 		Bucket:     aws.String(bucket),
 		CopySource: aws.String(url.PathEscape(fmt.Sprintf("%s/%s", bucket, sourceKey))),
 		Key:        aws.String(destinationKey),
@@ -47,16 +56,16 @@ func RenameObject(ctx context.Context, bucket, sourceKey, destinationKey string,
 	}
 
 	// Step 2: Confirm the copy succeeded
-	err = s3Client.WaitUntilObjectExists(&s3.HeadObjectInput{
+	err = s3.NewObjectExistsWaiter(s3Client, objectExistsWaiterOptions).Wait(context.WithoutCancel(ctx), &s3.HeadObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(destinationKey),
-	})
+	}, objectExistsMaxWait)
 	if err != nil {
 		return fmt.Errorf("destination object not confirmed: %w", err)
 	}
 
 	// Step 3: Delete original object
-	_, err = s3Client.DeleteObject(&s3.DeleteObjectInput{
+	_, err = s3Client.DeleteObject(context.WithoutCancel(ctx), &s3.DeleteObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(sourceKey),
 	})

@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 func GetObject(ctx context.Context, bucket, key string) (*s3.GetObjectOutput, error) {
@@ -21,7 +21,7 @@ func GetObject(ctx context.Context, bucket, key string) (*s3.GetObjectOutput, er
 	}
 
 	// Call the S3 GetObject function
-	result, err := s3Client.GetObject(req)
+	result, err := s3Client.GetObject(context.WithoutCancel(ctx), req)
 	if err != nil {
 		return nil, err
 	}

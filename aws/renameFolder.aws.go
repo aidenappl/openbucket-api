@@ -7,8 +7,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 // ErrFolderIntoItself is returned when the destination is inside the source.
@@ -43,12 +43,12 @@ func RenameFolder(ctx context.Context, bucket, sourcePrefix, destPrefix string) 
 	var errs []string
 
 	// List all objects under the source prefix
-	err = s3Client.ListObjectsV2Pages(&s3.ListObjectsV2Input{
+	err = listPages(context.WithoutCancel(ctx), s3Client, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket),
 		Prefix: aws.String(sourcePrefix),
 	}, func(page *s3.ListObjectsV2Output, lastPage bool) bool {
 		for _, obj := range page.Contents {
-			if obj == nil || obj.Key == nil {
+			if obj.Key == nil {
 				continue
 			}
 			// Derive new key
@@ -57,7 +57,7 @@ func RenameFolder(ctx context.Context, bucket, sourcePrefix, destPrefix string) 
 
 			// Copy object — URL-encode the source key for the CopySource header
 			encodedSource := url.PathEscape(fmt.Sprintf("%s/%s", bucket, oldKey))
-			_, err := s3Client.CopyObject(&s3.CopyObjectInput{
+			_, err := s3Client.CopyObject(context.WithoutCancel(ctx), &s3.CopyObjectInput{
 				Bucket:     aws.String(bucket),
 				CopySource: aws.String(encodedSource),
 				Key:        aws.String(newKey),
@@ -68,17 +68,17 @@ func RenameFolder(ctx context.Context, bucket, sourcePrefix, destPrefix string) 
 			}
 
 			// Wait for the object to exist at newKey
-			err = s3Client.WaitUntilObjectExists(&s3.HeadObjectInput{
+			err = s3.NewObjectExistsWaiter(s3Client, objectExistsWaiterOptions).Wait(context.WithoutCancel(ctx), &s3.HeadObjectInput{
 				Bucket: aws.String(bucket),
 				Key:    aws.String(newKey),
-			})
+			}, objectExistsMaxWait)
 			if err != nil {
 				errs = append(errs, fmt.Sprintf("confirm %s: %v", newKey, err))
 				continue
 			}
 
 			// Delete original
-			_, err = s3Client.DeleteObject(&s3.DeleteObjectInput{
+			_, err = s3Client.DeleteObject(context.WithoutCancel(ctx), &s3.DeleteObjectInput{
 				Bucket: aws.String(bucket),
 				Key:    aws.String(oldKey),
 			})

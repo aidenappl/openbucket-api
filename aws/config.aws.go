@@ -5,16 +5,16 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/aidenappl/openbucket-api/cache"
 	"github.com/aidenappl/openbucket-api/middleware"
 	"github.com/aidenappl/openbucket-api/tools"
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/s3"
-	"github.com/aws/aws-sdk-go/service/s3/s3manager"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 // GetSessionFromContext extracts session claims from context.
@@ -57,18 +57,27 @@ var storageHTTPClient = &http.Client{
 // the API's own calls to storage: on the session's LAN endpoint when one is
 // mapped (see internalEndpoint). It verifies that the session belongs to the
 // authenticated user. Sessions are cached by session ID for 5 minutes.
-func CreateAWSSession(ctx context.Context) (*session.Session, error) {
+func CreateAWSSession(ctx context.Context) (*s3.Client, error) {
 	return createSession(ctx, false)
 }
 
 // createPublicSession is CreateAWSSession on the session's public endpoint,
 // for URLs handed to clients (presigned links). Cached under the negated
 // session id.
-func createPublicSession(ctx context.Context) (*session.Session, error) {
+func createPublicSession(ctx context.Context) (*s3.Client, error) {
 	return createSession(ctx, true)
 }
 
-func createSession(ctx context.Context, public bool) (*session.Session, error) {
+// withScheme gives a scheme-less endpoint https://, which SDK v1 did
+// implicitly and SDK v2 requires.
+func withScheme(endpoint string) string {
+	if endpoint != "" && !strings.Contains(endpoint, "://") {
+		return "https://" + endpoint
+	}
+	return endpoint
+}
+
+func createSession(ctx context.Context, public bool) (*s3.Client, error) {
 	sessionClaims, err := GetSessionFromContext(ctx)
 	if err != nil {
 		return nil, err
@@ -96,64 +105,44 @@ func createSession(ctx context.Context, public bool) (*session.Session, error) {
 		return cached, nil
 	}
 
-	config := &aws.Config{
-		Endpoint:         aws.String(endpoint),
-		Region:           aws.String(sessionClaims.Region),
-		S3ForcePathStyle: aws.Bool(true),
-		HTTPClient:       storageHTTPClient,
+	// Without keys, credentials come from the default chain, as with SDK v1.
+	cfg, err := config.LoadDefaultConfig(context.WithoutCancel(ctx),
+		config.WithRegion(sessionClaims.Region),
+		config.WithHTTPClient(storageHTTPClient),
+	)
+	if err != nil {
+		return nil, err
 	}
-
 	if sessionClaims.AccessKey != nil && sessionClaims.SecretKey != nil {
-		config.Credentials = credentials.NewStaticCredentials(
+		cfg.Credentials = aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(
 			*sessionClaims.AccessKey,
 			*sessionClaims.SecretKey,
 			"",
-		)
+		))
 	}
 
-	sess, err := session.NewSession(config)
-	if err != nil {
-		return nil, err
-	}
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(withScheme(endpoint))
+		o.UsePathStyle = true
+		// SDK v2 adds CRC checksums to every request by default; S3-compatible
+		// servers can reject them. Only send them when an operation requires
+		// it, which is what SDK v1 did.
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+	})
 
-	cache.SetAWSSession(cacheKey, sess)
-	return sess, nil
+	cache.SetAWSSession(cacheKey, client)
+	return client, nil
 }
 
 // GetS3Client creates an S3 client from context.
-func GetS3Client(ctx context.Context) (*s3.S3, error) {
-	sess, err := CreateAWSSession(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return s3.New(sess), nil
+func GetS3Client(ctx context.Context) (*s3.Client, error) {
+	return CreateAWSSession(ctx)
 }
 
 // GetPublicS3Client is GetS3Client on the session's public endpoint. Use it
 // for anything whose URL leaves the API (presigning) — an internal address
 // would be unreachable for the client.
-func GetPublicS3Client(ctx context.Context) (*s3.S3, error) {
-	sess, err := createPublicSession(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return s3.New(sess), nil
-}
-
-// GetUploader creates an S3 uploader from context.
-func GetUploader(ctx context.Context) (*s3manager.Uploader, error) {
-	sess, err := CreateAWSSession(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return s3manager.NewUploader(sess), nil
-}
-
-// GetDownloader creates an S3 downloader from context.
-func GetDownloader(ctx context.Context) (*s3manager.Downloader, error) {
-	sess, err := CreateAWSSession(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return s3manager.NewDownloader(sess), nil
+func GetPublicS3Client(ctx context.Context) (*s3.Client, error) {
+	return createPublicSession(ctx)
 }

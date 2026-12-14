@@ -46,7 +46,7 @@ type HandleUploadRequest struct {
 // an 11 MB body cap and a 15 s server read timeout, so the console's "5 GB"
 // uploads failed above ~10 MB and a large one could exhaust the container's
 // memory (openbucket-api#12). The temporary file, not a pipe, because
-// aws-sdk-go v1 needs a seekable body to sign the upload.
+// the S3 SDK needs a seekable body to sign the upload.
 func HandleUpload(w http.ResponseWriter, r *http.Request) {
 	session := middleware.GetSession(r.Context())
 	if session == nil {
