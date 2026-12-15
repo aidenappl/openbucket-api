@@ -385,6 +385,7 @@ this service keeps its own users and no code or config names a specific provider
   Keyring (local dev). Startup logs `storage: <public> -> <internal> (LAN)` per entry.
 - **Deployed** as `registry.appleby.cloud/openbucket-api:latest` on Lattice stack 20
   (container id 192, host 8003 → container 8004), alongside `openbucket-web`.
+- **PR checks:** `.github/workflows/pr.yml` runs gofmt, `go build`, `go vet` and `go test` on every PR to `main` (APL-653).
 - **CI:** `.github/workflows/push-to-registry.yml` builds, pushes, then triggers a Lattice
   deploy via `secrets.LATTICE_DEPLOY_URL?container=${{ secrets.IMAGE_NAME }}`.
   - **`IMAGE_NAME` is a secret and is deliberate** — image names do not always match the repo
