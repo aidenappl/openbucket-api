@@ -1,6 +1,7 @@
 package routers
 
 import (
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -9,13 +10,23 @@ import (
 	"time"
 
 	"github.com/aidenappl/openbucket-api/db"
+	"github.com/aidenappl/openbucket-api/netguard"
 	"github.com/aidenappl/openbucket-api/query"
 	"github.com/aidenappl/openbucket-api/responder"
+	"github.com/aidenappl/openbucket-api/structs"
 	"github.com/gorilla/mux"
 )
 
+// proxyClient dials through netguard (APL-686): instance endpoints are
+// admin-set and checked with tools.ValidateExternalURL when saved, but only a
+// dial-time check stops a redirect, or a DNS answer that changes later, from
+// reaching a private address with the instance's admin token. Like the storage
+// client it uses no environment proxy (the dial target would be the proxy).
+// Redirects are followed (at most 10, Go's default), each hop dialed through
+// netguard; Go drops the Authorization header on a redirect to another host.
 var proxyClient = &http.Client{
-	Timeout: 30 * time.Second,
+	Transport: netguard.Transport(10 * time.Second),
+	Timeout:   30 * time.Second,
 }
 
 // HandleAdminInstanceProxy proxies requests to an openbucket-go instance's admin API.
@@ -42,6 +53,11 @@ func HandleAdminInstanceProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	proxyToInstance(w, r, inst, proxyPath)
+}
+
+// proxyToInstance forwards r to inst's admin API at /admin/<proxyPath>.
+func proxyToInstance(w http.ResponseWriter, r *http.Request, inst *structs.Instance, proxyPath string) {
 	// Build the upstream URL
 	endpoint := strings.TrimRight(inst.Endpoint, "/")
 	targetURL := endpoint + "/admin/" + proxyPath
@@ -61,6 +77,9 @@ func HandleAdminInstanceProxy(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := proxyClient.Do(proxyReq)
 	if err != nil {
+		if errors.Is(err, netguard.ErrBlocked) {
+			log.Printf("instance proxy: instance %d refused by netguard: %v", inst.ID, err)
+		}
 		responder.SendError(w, http.StatusBadGateway, "failed to reach instance")
 		return
 	}
