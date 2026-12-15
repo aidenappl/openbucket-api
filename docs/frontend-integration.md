@@ -169,6 +169,12 @@ A **session** binds a bucket, region, endpoint and S3 credentials to your user. 
 Sessions are stored server-side — nothing needs to be held or sent by the browser beyond the
 numeric ID in the URL path.
 
+**Endpoints are restricted (APL-250).** Non-admin users can only create a session on the
+endpoint of a registered storage instance (admins manage them under `/admin/instances`, which
+non-admins can't read, so offer the known endpoints, e.g. `https://cdn.appleby.cloud`). Admins may use any http(s) endpoint.
+An endpoint that is, or resolves to, a private, loopback or link-local address is refused for
+everyone. Both return `400` with a message saying why.
+
 ### Create a session
 
 ```tsx
