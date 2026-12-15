@@ -78,3 +78,8 @@ All require the `admin` role.
 | `/admin/instances`          | GET, POST           | Storage instance registry         |
 | `/admin/instances/{id}`     | PUT, DELETE         | Update / delete an instance       |
 | `/admin/instances/{id}/proxy/{path}` | GET, POST, PUT, DELETE | Passthrough to an instance's admin API |
+
+Instance endpoints and SSO URLs must be public `https` URLs whose host resolves: a host that is,
+or resolves to, a private, loopback or link-local address, or that doesn't resolve at all, is
+refused with `400`. The instance proxy dials through the same SSRF guard, so a redirect to a private
+address fails with `502` (APL-686).

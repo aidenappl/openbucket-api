@@ -67,7 +67,7 @@ actual storage lives in `openbucket-go` instances (`cdn.appleby.cloud`,
 | `sso/` | `sso` | SSO config (`sso.*` settings) and `session.go`: the `go-oidc-session` `Manager` (rebuilt by `Reload()` on config save), the user resolver, and the token `Sealer` over `tools.Encrypt`. No provider-specific code. |
 | `responder/` | `responder` | Envelopes: `New`, `NewWithPagination` (adds `pagination`, e.g. `Truncation`). **Note: no `QueryError` helper** — use `SendError(w, http.StatusInternalServerError, msg, err)`. |
 | `aws/` | `aws` | S3 client wrappers and error mapping. All sessions share `storageHTTPClient` (pooled keep-alive, HTTP/2, dials through `netguard`, no env proxy). `ListContents` = folders + objects in one listing. |
-| `netguard/` | `netguard` | SSRF guard (APL-250): `Blocked`/`Allowed` IP classification, `ParseHostIP` (inet_aton forms: decimal, octal, hex, short), `CheckURL` (create-time check), `Control`/`Dialer`/`Transport` (connect-time check on every dial, so redirects and DNS rebinding are covered), and the private-address allowlist (`Allow`, `AllowHosts`). Has tests. |
+| `netguard/` | `netguard` | SSRF guard (APL-250, APL-686): `Blocked`/`Allowed` IP classification, `ParseHostIP` (inet_aton forms: decimal, octal, hex, short), `CheckURL` (create-time check), `Control`/`Dialer`/`Transport` (connect-time check on every dial, so redirects and DNS rebinding are covered), and the private-address allowlist (`Allow`, `AllowHosts`). Has tests. |
 | `storageprobe/` | `storageprobe` | Storage health checks every 30 s (+ up to 5 s jitter) → Monitor `storage.health` events; error only after consecutive failed rounds (see Operations). |
 | `timing/` | `timing` | Per-request spans (`Track(ctx, "storage")`) rendered as `Server-Timing: auth;dur=…, storage;dur=…, total;dur=…`. No-op without a recorder. |
 
@@ -130,6 +130,18 @@ container is proof its migrations applied. Nothing needs to be applied by hand.
   at startup once their probe succeeds) and `OB_STORAGE_ALLOWED_PRIVATE`. A new outbound client
   to a user-influenced URL must use `netguard.Transport`/`Dialer` too; never add
   `http.ProxyFromEnvironment` to one (the dial target would be the proxy).
+- **Admin-configured URLs are guarded too (APL-686).** Instance endpoints and SSO URLs are
+  checked when saved with `tools.ValidateExternalURL`: https only, no credentials, no
+  `localhost`/`.local`/`.internal`, and every resolved address public by `netguard.Blocked`.
+  The storage allowlist does **not** apply here, so they must be public even when a LAN storage
+  server is allowlisted. It **fails closed**: a host that doesn't resolve is refused (until
+  APL-686 it passed). The admin instance proxy (`proxyClient` in
+  `HandleAdminInstanceProxy.router.go`) dials through `netguard.Transport`, so a redirect, or
+  a DNS answer that changes after the save, can't carry the instance's admin token to a private
+  address. It dials the instance's registered (public) endpoint, never the
+  `OB_STORAGE_INTERNAL_ENDPOINTS` LAN mapping; a refusal is logged as `instance proxy:
+  instance <id> refused by netguard` and returns 502. Still unguarded at dial time: the SSO
+  client (`go-oidc-session`), which only talks to the admin-validated SSO URLs.
 - **Storage load is capped.** Bulk HEAD/ACL run through `routers.forEachLimited` (16 at a
   time per request) and the storage transport allows 48 connections per storage server. Both
   used to be unbounded: the console's 4 parallel bulk-HEAD batches for a 10,000-file folder put
@@ -443,9 +455,11 @@ this service keeps its own users and no code or config names a specific provider
 - **Never add a caller-supplied `bucket` to a session-scoped endpoint** — the session is the
   authority and the handler overwrites it.
 - **Never bypass `RejectPending`** on a new protected route.
-- **Never let a user-supplied URL be fetched without `netguard`** (APL-250): validate it with
-  `netguard.CheckURL` and dial it through `netguard.Transport`/`Dialer`. Allow private hosts
-  through `OB_STORAGE_ALLOWED_PRIVATE`, not by weakening the guard.
+- **Never let a user- or admin-supplied URL be fetched without `netguard`** (APL-250,
+  APL-686): validate it with `netguard.CheckURL` (user input) or `tools.ValidateExternalURL`
+  (admin config) and dial it through `netguard.Transport`/`Dialer`. Allow private hosts
+  through `OB_STORAGE_ALLOWED_PRIVATE`, not by weakening the guard, and never make a URL check
+  fail open on a DNS error.
 - **Never register a mutating bucket route without `RequireEditor`** — add it in
   `RegisterBucketRoutes` and classify it in `TestBucketRoutesEnforceRoles`.
 - **Do not change the CSRF exemptions** without understanding that Bearer clients depend on the
