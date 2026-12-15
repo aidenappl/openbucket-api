@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	monitor "github.com/aidenappl/go-monitor"
@@ -13,6 +14,7 @@ import (
 	"github.com/aidenappl/openbucket-api/db"
 	"github.com/aidenappl/openbucket-api/env"
 	"github.com/aidenappl/openbucket-api/middleware"
+	"github.com/aidenappl/openbucket-api/netguard"
 	"github.com/aidenappl/openbucket-api/routers"
 	"github.com/aidenappl/openbucket-api/sso"
 	"github.com/aidenappl/openbucket-api/storageprobe"
@@ -26,6 +28,14 @@ func main() {
 
 	// Reach storage servers on the LAN where configured (and reachable).
 	aws.InitInternalEndpoints(env.StorageInternalEndpoints)
+
+	// SSRF guard (APL-250): storage dials refuse private, loopback and
+	// link-local addresses except these — the LAN storage mappings above and
+	// any extra hosts an admin allowlists in OB_STORAGE_ALLOWED_PRIVATE.
+	allowPrivate := append(aws.InternalEndpointURLs(), strings.Split(env.StorageAllowedPrivate, ",")...)
+	for _, err := range netguard.AllowHosts(context.Background(), allowPrivate...) {
+		log.Printf("storage: %v", err)
+	}
 
 	// Monitor (zone appleby). Without a key, events are dropped silently.
 	if err := monitor.Init(monitor.Config{

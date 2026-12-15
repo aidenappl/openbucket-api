@@ -89,3 +89,15 @@ func internalEndpoint(endpoint string) string {
 	}
 	return endpoint
 }
+
+// InternalEndpointURLs returns the LAN addresses in use (the mapped values),
+// so main can allowlist exactly those in netguard: they are private by design.
+func InternalEndpointURLs() []string {
+	internalMu.RLock()
+	defer internalMu.RUnlock()
+	out := make([]string, 0, len(internalEndpoints))
+	for _, v := range internalEndpoints {
+		out = append(out, v)
+	}
+	return out
+}
