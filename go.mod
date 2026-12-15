@@ -12,7 +12,7 @@ require (
 	golang.org/x/crypto v0.61.0
 )
 
-require github.com/aidenappl/go-monitor v0.0.9
+require github.com/aidenappl/go-monitor v0.0.11
 
 require (
 	github.com/aidenappl/go-forta v1.13.1
