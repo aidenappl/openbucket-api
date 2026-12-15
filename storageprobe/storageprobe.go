@@ -31,6 +31,7 @@ import (
 	monitor "github.com/aidenappl/go-monitor"
 	"github.com/aidenappl/openbucket-api/aws"
 	"github.com/aidenappl/openbucket-api/db"
+	"github.com/aidenappl/openbucket-api/netguard"
 	"github.com/aidenappl/openbucket-api/query"
 )
 
@@ -69,7 +70,10 @@ type Result struct {
 // OK reports a 200 from /_health.
 func (r Result) OK() bool { return r.Status == http.StatusOK }
 
-var client = &http.Client{Timeout: 5 * time.Second}
+// client dials through netguard (APL-250): the probe never connects to a
+// private, loopback or link-local address that isn't allowlisted (the LAN
+// mappings are), even if a registered endpoint redirects or re-resolves there.
+var client = &http.Client{Transport: netguard.Transport(5 * time.Second), Timeout: 5 * time.Second}
 
 // RetryDelay is the pause before re-checking a failed endpoint. A single
 // failure is usually a Cloudflare connection reset, not an outage, so a
@@ -206,13 +210,16 @@ func nextDelay() time.Duration {
 	return Interval + time.Duration(rand.Int64N(int64(JITTER)))
 }
 
-// Start runs a round every Interval (plus jitter) until ctx ends. Endpoints are re-read
-// from the sessions table each round, so a new storage server is covered.
+// Start runs a round every Interval (plus jitter) until ctx ends. Endpoints are
+// the active registered instances (admin-managed), re-read each round so a new
+// storage server is covered. It used to poll every distinct session endpoint,
+// which let any user make the API call a URL of their choice every 30 s
+// (APL-250).
 func Start(ctx context.Context) {
 	report := Reporter(NewTracker())
 	go func() {
 		for {
-			endpoints, err := query.ListSessionEndpoints(db.DB)
+			endpoints, err := instanceEndpoints()
 			if err != nil {
 				log.Printf("storage: probe could not list endpoints: %v", err)
 			} else {
@@ -225,4 +232,18 @@ func Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// instanceEndpoints returns the endpoints of the active registered instances.
+func instanceEndpoints() ([]string, error) {
+	active := true
+	instances, err := query.ListInstances(db.DB, query.ListInstancesRequest{Active: &active, Limit: db.MAX_LIMIT})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(instances))
+	for _, inst := range instances {
+		out = append(out, inst.Endpoint)
+	}
+	return out, nil
 }

@@ -66,7 +66,8 @@ actual storage lives in `openbucket-go` instances (`cdn.appleby.cloud`,
 | `tools/` | `tools` | `Password`, `Crypto`, `Validate`, `DecodeSession`, `ApiToken`. Several have tests. |
 | `sso/` | `sso` | SSO config (`sso.*` settings) and `session.go`: the `go-oidc-session` `Manager` (rebuilt by `Reload()` on config save), the user resolver, and the token `Sealer` over `tools.Encrypt`. No provider-specific code. |
 | `responder/` | `responder` | Envelopes: `New`, `NewWithPagination` (adds `pagination`, e.g. `Truncation`). **Note: no `QueryError` helper** — use `SendError(w, http.StatusInternalServerError, msg, err)`. |
-| `aws/` | `aws` | S3 client wrappers and error mapping. All sessions share `storageHTTPClient` (pooled keep-alive, HTTP/2). `ListContents` = folders + objects in one listing. |
+| `aws/` | `aws` | S3 client wrappers and error mapping. All sessions share `storageHTTPClient` (pooled keep-alive, HTTP/2, dials through `netguard`, no env proxy). `ListContents` = folders + objects in one listing. |
+| `netguard/` | `netguard` | SSRF guard (APL-250): `Blocked`/`Allowed` IP classification, `ParseHostIP` (inet_aton forms: decimal, octal, hex, short), `CheckURL` (create-time check), `Control`/`Dialer`/`Transport` (connect-time check on every dial, so redirects and DNS rebinding are covered), and the private-address allowlist (`Allow`, `AllowHosts`). Has tests. |
 | `storageprobe/` | `storageprobe` | Storage health checks every 30 s (+ up to 5 s jitter) → Monitor `storage.health` events; error only after consecutive failed rounds (see Operations). |
 | `timing/` | `timing` | Per-request spans (`Track(ctx, "storage")`) rendered as `Server-Timing: auth;dur=…, storage;dur=…, total;dur=…`. No-op without a recorder. |
 
@@ -120,6 +121,15 @@ container is proof its migrations applied. Nothing needs to be applied by hand.
   an unreachable one stays public (logged `storage: … unreachable`). The public endpoints go
   through Cloudflare, ~550 ms of a 1 s `hotels/` listing. **Anything whose URL reaches a client
   (presign) must use `GetPublicS3Client`**, never `GetS3Client`.
+- **Every outbound storage connection goes through `netguard` (APL-250, SSRF).** Session
+  endpoints are user-supplied, so `storageHTTPClient` and the storage probe's client dial with
+  `netguard.Control`, which refuses loopback, RFC 1918 / CGNAT / ULA, link-local (incl.
+  `169.254.169.254`), multicast, reserved and documentation ranges — checked on the IP actually
+  dialed, so a redirect or a DNS answer that changes after create time can't reach them. The only
+  private addresses allowed are the LAN mappings in `OB_STORAGE_INTERNAL_ENDPOINTS` (allowlisted
+  at startup once their probe succeeds) and `OB_STORAGE_ALLOWED_PRIVATE`. A new outbound client
+  to a user-influenced URL must use `netguard.Transport`/`Dialer` too; never add
+  `http.ProxyFromEnvironment` to one (the dial target would be the proxy).
 - **Storage load is capped.** Bulk HEAD/ACL run through `routers.forEachLimited` (16 at a
   time per request) and the storage transport allows 48 connections per storage server. Both
   used to be unbounded: the console's 4 parallel bulk-HEAD batches for a 10,000-file folder put
@@ -310,6 +320,15 @@ route for every role **and fails if a route is registered without being classifi
 routes to its table. Sessions themselves (`/core/v1/session[s]`) stay open to every non-pending
 role: they are personal and hold the user's own keys.
 
+**Session endpoints (APL-250).** `POST /core/v1/session` (`validateSessionEndpoint`):
+non-admins may only use the endpoint of an **active registered instance** (`instances` table,
+admin-managed; compared normalised, so `cdn.trailblaze.to` = `https://cdn.trailblaze.to/`);
+admins may use any http(s) endpoint. For everyone the endpoint must not be, or resolve to, a
+blocked address (`netguard.CheckURL`; literal IPs in decimal/octal/hex forms included, an
+unresolvable host fails closed) → 400. Storage calls are checked again at connect time (see
+*How code is written here*). Before this, any viewer could point a session at a LAN or loopback
+URL and read it back through object download.
+
 ### Activity sink (`routers/activity_sink.go`, optional)
 
 When `OB_ACTIVITY_REPORT_URL` is set (Keyring; prod `https://auth.appleby.cloud/internal/activity`)
@@ -356,8 +375,9 @@ this service keeps its own users and no code or config names a specific provider
   with `cache: false`. Jobs stuck in "Queued" mean the broker or the host is down — check the
   `gh-runner-broker` service in Monitor (zone `appleby`).
 
-- **Monitor (zone `appleby`, service `openbucket-api`):** `storageprobe` checks every storage
-  endpoint in `sessions` every 30 s plus up to 5 s of jitter (`Interval`, `JITTER`) —
+- **Monitor (zone `appleby`, service `openbucket-api`):** `storageprobe` checks the endpoint of
+  every **active registered instance** (`instances`; until APL-250 it was every distinct
+  `sessions.endpoint`, which let any user make the API poll a URL of their choice) every 30 s plus up to 5 s of jitter (`Interval`, `JITTER`) —
   `GET <endpoint>/_health` over the public URL and, when mapped, the LAN address — and emits
   `storage.health` with `endpoint`, `via`, `status`, `latency_ms`, `attempts`,
   `consecutive_failures` and `threshold`. A failed check is retried once after `RetryDelay`
@@ -382,7 +402,15 @@ this service keeps its own users and no code or config names a specific provider
 - **Storage over the LAN:** `OB_STORAGE_INTERNAL_ENDPOINTS` lives in **Keyring**, granted to the
   `openbucket-api` token (id 1). Not in the Lattice env: the container/compose env returns the
   Keyring credentials masked, so rewriting it would clobber them. A plain env var would override
-  Keyring (local dev). Startup logs `storage: <public> -> <internal> (LAN)` per entry.
+  Keyring (local dev). Startup logs `storage: <public> -> <internal> (LAN)` per entry. The mapped
+  LAN addresses are the only private addresses `netguard` allows by default.
+- **Extra private storage hosts:** `OB_STORAGE_ALLOWED_PRIVATE` (Keyring or env, optional):
+  comma-separated IPs, CIDRs, hostnames or URLs storage requests may reach even though they are
+  private (hostnames are resolved once at startup). Empty in production: the LAN mappings cover
+  the appleby storage servers, and cdn.appleby.cloud, cdn.trailblaze.to and cdn.hillview.tv
+  resolve to public (Cloudflare) addresses. A storage call refused by the guard fails with
+  `netguard: address not allowed: <ip> …`; if a legitimate LAN server shows that, add it here,
+  never in code.
 - **Deployed** as `registry.appleby.cloud/openbucket-api:latest` on Lattice stack 20
   (container id 192, host 8003 → container 8004), alongside `openbucket-web`.
 - **PR checks:** `.github/workflows/pr.yml` runs gofmt, `go build`, `go vet` and `go test` on every PR to `main` (APL-653).
@@ -415,6 +443,9 @@ this service keeps its own users and no code or config names a specific provider
 - **Never add a caller-supplied `bucket` to a session-scoped endpoint** — the session is the
   authority and the handler overwrites it.
 - **Never bypass `RejectPending`** on a new protected route.
+- **Never let a user-supplied URL be fetched without `netguard`** (APL-250): validate it with
+  `netguard.CheckURL` and dial it through `netguard.Transport`/`Dialer`. Allow private hosts
+  through `OB_STORAGE_ALLOWED_PRIVATE`, not by weakening the guard.
 - **Never register a mutating bucket route without `RequireEditor`** — add it in
   `RegisterBucketRoutes` and classify it in `TestBucketRoutesEnforceRoles`.
 - **Do not change the CSRF exemptions** without understanding that Bearer clients depend on the

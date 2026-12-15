@@ -1,9 +1,13 @@
 package routers
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
-	"net/url"
+
+	"github.com/aidenappl/openbucket-api/aws"
+	"github.com/aidenappl/openbucket-api/netguard"
 
 	"github.com/aidenappl/openbucket-api/db"
 	"github.com/aidenappl/openbucket-api/middleware"
@@ -19,6 +23,32 @@ type CreateSessionRequest struct {
 	Endpoint   string  `json:"endpoint"`
 	AccessKey  *string `json:"access_key_id"`
 	SecretKey  *string `json:"secret_access_key"`
+}
+
+// validateSessionEndpoint decides whether a user may create a session on
+// endpoint. Non-admins may only use the endpoint of an active registered
+// instance (admin-managed); admins may use any http(s) endpoint. Either way the
+// endpoint must not be, or resolve to, a private, loopback or link-local
+// address unless allowlisted (netguard.CheckURL). Storage dials are checked
+// again at connect time, so this is the early, user-facing refusal.
+func validateSessionEndpoint(ctx context.Context, res netguard.Resolver, endpoint string, isAdmin bool, registered []string) error {
+	if !isAdmin {
+		want := aws.NormalizeEndpoint(endpoint)
+		ok := false
+		for _, e := range registered {
+			if aws.NormalizeEndpoint(e) == want {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return fmt.Errorf("endpoint must be one of the registered storage instances; ask an admin to register it")
+		}
+		// Registered endpoints were stored scheme-less by older clients; check
+		// the form the SDK will use.
+		endpoint = want
+	}
+	return netguard.CheckURL(ctx, res, endpoint)
 }
 
 func HandleCreateSession(w http.ResponseWriter, r *http.Request) {
@@ -39,10 +69,24 @@ func HandleCreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate endpoint is a valid HTTP(S) URL
-	epURL, err := url.Parse(body.Endpoint)
-	if err != nil || (epURL.Scheme != "http" && epURL.Scheme != "https") || epURL.Host == "" {
-		responder.SendError(w, http.StatusBadRequest, "endpoint must be a valid HTTP(S) URL")
+	// SSRF guard (APL-250): every role — viewer included — may create a
+	// session, and the API then calls its endpoint from inside the LAN.
+	user, _ := middleware.GetUserFromContext(r.Context())
+	isAdmin := user != nil && user.Role == "admin"
+	var registered []string
+	if !isAdmin {
+		active := true
+		instances, err := query.ListInstances(db.DB, query.ListInstancesRequest{Active: &active, Limit: db.MAX_LIMIT})
+		if err != nil {
+			responder.SendError(w, http.StatusInternalServerError, "Failed to load storage instances", err)
+			return
+		}
+		for _, inst := range instances {
+			registered = append(registered, inst.Endpoint)
+		}
+	}
+	if err := validateSessionEndpoint(r.Context(), nil, body.Endpoint, isAdmin, registered); err != nil {
+		responder.SendError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 

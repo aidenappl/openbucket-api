@@ -33,6 +33,8 @@ environment variables.
 | `OB_COOKIE_INSECURE` | `false` | Set to `true` for local HTTP development                   |
 | `OB_ADMIN_EMAIL`     | ``      | First-run bootstrap admin                                  |
 | `OB_ADMIN_PASSWORD`  | ``      | First-run bootstrap admin                                  |
+| `OB_STORAGE_INTERNAL_ENDPOINTS` | `` | `public=internal,…` LAN addresses for storage servers (allowlisted by the SSRF guard) |
+| `OB_STORAGE_ALLOWED_PRIVATE` | `` | Extra private IPs, CIDRs or hosts storage requests may reach; every other private, loopback or link-local address is refused (APL-250) |
 
 ### SSO (optional)
 

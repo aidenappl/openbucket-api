@@ -2,12 +2,56 @@ package storageprobe
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aidenappl/openbucket-api/netguard"
 )
+
+// The test servers listen on IPv4 loopback, which netguard blocks by default;
+// allowlist it as production allowlists the LAN storage mappings. IPv6
+// loopback stays blocked for TestCheckRefusesBlockedAddress.
+func TestMain(m *testing.M) {
+	netguard.SetAllowed([]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")})
+	os.Exit(m.Run())
+}
+
+// TestCheckRefusesBlockedAddress: an endpoint on a non-allowlisted private
+// address is never reached, directly or through a redirect.
+func TestCheckRefusesBlockedAddress(t *testing.T) {
+	RetryDelay = time.Millisecond
+	var hits int
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	ln, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	srv.Listener.Close()
+	srv.Listener = ln
+	srv.Start()
+	defer srv.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, srv.URL+"/_health", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	for _, base := range []string{srv.URL, redirector.URL} {
+		r := Check(context.Background(), base, "public", base)
+		if r.OK() || !strings.Contains(r.Error, "not allowed") {
+			t.Errorf("Check(%s) = %+v, want refused by netguard", base, r)
+		}
+	}
+	if hits != 0 {
+		t.Errorf("blocked server reached %d times", hits)
+	}
+}
 
 func TestCheck(t *testing.T) {
 	RetryDelay = 10 * time.Millisecond

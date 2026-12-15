@@ -52,6 +52,12 @@ var (
 	// "public=internal,…" — see aws.InitInternalEndpoints.
 	StorageInternalEndpoints string
 
+	// StorageAllowedPrivate lists extra private hosts, IPs or CIDRs storage
+	// requests may reach, comma-separated (OB_STORAGE_ALLOWED_PRIVATE). The
+	// LAN addresses in StorageInternalEndpoints are allowed already; every
+	// other private, loopback or link-local address is refused (APL-250).
+	StorageAllowedPrivate string
+
 	// Monitor (zone appleby). Empty key: events go nowhere (stdout off).
 	MonitorIngestURL string
 	MonitorIngestKey string
@@ -117,6 +123,7 @@ func Init() {
 	SSOPostLoginURL = getOr(ctx, "OB_SSO_POST_LOGIN_URL", "")
 
 	StorageInternalEndpoints = getOr(ctx, "OB_STORAGE_INTERNAL_ENDPOINTS", "")
+	StorageAllowedPrivate = getOr(ctx, "OB_STORAGE_ALLOWED_PRIVATE", "")
 
 	ActivityReportURL = strings.TrimSpace(getOr(ctx, "OB_ACTIVITY_REPORT_URL", ""))
 

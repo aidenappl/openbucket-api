@@ -3,13 +3,13 @@ package aws
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/aidenappl/openbucket-api/cache"
 	"github.com/aidenappl/openbucket-api/middleware"
+	"github.com/aidenappl/openbucket-api/netguard"
 	"github.com/aidenappl/openbucket-api/tools"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -36,10 +36,16 @@ func GetSessionFromContext(ctx context.Context) (*tools.SessionClaims, error) {
 // which multiplexes concurrent requests over one connection.
 //
 // No overall Timeout: downloads stream objects of any size.
+//
+// ⚠️ Session endpoints are user-supplied (APL-250, SSRF). Every dial goes
+// through netguard.Control, which refuses loopback, private and link-local
+// addresses that aren't allowlisted (the LAN storage mappings and
+// OB_STORAGE_ALLOWED_PRIVATE). It checks the resolved IP of every connection,
+// so redirects and DNS rebinding are covered too. No environment proxy: the
+// dial target would be the proxy, which would bypass the check.
 var storageHTTPClient = &http.Client{
 	Transport: &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:         netguard.Dialer(10*time.Second, 30*time.Second).DialContext,
 		ForceAttemptHTTP2:   true,
 		MaxIdleConns:        256,
 		MaxIdleConnsPerHost: 128,
