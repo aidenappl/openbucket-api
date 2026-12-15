@@ -1,0 +1,38 @@
+name: PR
+
+# Build, vet and test every PR before it can merge (main auto-deploys). APL-653.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check
+    runs-on: [self-hosted, lattice-worker]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # Self-hosted runners share the Go caches; GitHub's cache upload is slow here.
+          cache: false
+
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || (gofmt -d . && exit 1)
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
