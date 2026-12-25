@@ -58,7 +58,7 @@ actual storage lives in `openbucket-go` instances (`cdn.appleby.cloud`,
 | `db/migrations/` | — | Numbered `.sql` files, applied at startup and tracked in `migrations_applied`. |
 | `env/env.go` | `env` | `Init()` resolves config from Keyring/env. |
 | `bootstrap/` | `bootstrap` | `EnsureAdminUser` — first-run admin from `OB_ADMIN_EMAIL`/`OB_ADMIN_PASSWORD`. |
-| `middleware/` | `middleware` | `AuthMiddleware`, `Protected`, `RequireAdmin`, `RequireEditor`, `RejectPending`, `SessionMiddleware`, `CSRFMiddleware`, `LoggingMiddleware` (method, URI, status, duration; attaches the `timing` recorder → `Server-Timing`), `GzipMiddleware` (JSON only), `ExposeTiming` (`Timing-Allow-Origin` for the CORS origins). `correlation.go`: inbound request/trace ids, forwarded on SSO token refreshes. |
+| `middleware/` | `middleware` | `AuthMiddleware`, `Protected`, `RequireAdmin`, `RequireEditor`, `RejectPending`, `SessionMiddleware`, `CSRFMiddleware`, `LoggingMiddleware` (method, URI, status, duration; attaches the `timing` recorder → `Server-Timing`; request/trace ids; one `http.request.end` Monitor event per request), `RecoverMiddleware` (`recover.go`: panic → 500 + `panic.recovered`), `GzipMiddleware` (JSON only), `ExposeTiming` (`Timing-Allow-Origin` for the CORS origins). `correlation.go`: inbound request/trace ids, forwarded on SSO token refreshes. |
 | `jwt/` | `jwt` | Access (15m) and refresh (7d) token minting/validation. Has tests. |
 | `query/` | `query` | `users`, `sessions`, `settings`, `instances`, `api_tokens`. SSO sessions/states are `go-oidc-session/sqlstore`. |
 | `routers/` | `routers` | Handlers. `RegisterBucketRoutes.router.go` mounts the session-scoped object/folder routes and applies the role check. Some have tests (`HandleLogin_test.go`, `RegisterBucketRoutes_test.go`). |
@@ -83,8 +83,11 @@ dev / dev build / dev test / dev fmt / dev vet / dev check / dev tidy
   JSON here).
 - **Config (NAMES only):** `CORE_DB_DSN`, `OB_JWT_SIGNING_KEY`, `OB_CRYPTO_KEY`,
   `OB_COOKIE_DOMAIN`, `OB_COOKIE_INSECURE`, `OB_ADMIN_EMAIL`, `OB_ADMIN_PASSWORD`, `PORT`,
-  `TLS_CERT`, `TLS_KEY`, plus the `OB_SSO_*` block. Delivered via Keyring
-  (`KEYRING_ACCESS_KEY_ID` / `KEYRING_SECRET_ACCESS_KEY` / `KEYRING_URL`).
+  `TLS_CERT`, `TLS_KEY`, plus the `OB_SSO_*` block and Monitor (`OB_MONITOR_INGEST_URL` /
+  `MONITOR_INGEST_URL`, `OB_MONITOR_INGEST_KEY` / `MONITOR_API_KEY`, `MONITOR_ZONE`,
+  `MONITOR_SPOOL_DIR` — see *Operations*). Delivered via Keyring
+  (`KEYRING_ACCESS_KEY_ID` / `KEYRING_SECRET_ACCESS_KEY` / `KEYRING_URL`); a plain env var of
+  the same name wins over Keyring.
 
 **Migrations run automatically** at startup and `log.Fatalf` on failure — so a healthy
 container is proof its migrations applied. Nothing needs to be applied by hand.
@@ -410,7 +413,35 @@ this service keeps its own users and no code or config names a specific provider
   host 404s). Endpoints are normalised first: older sessions store bare hosts (`cdn.trailblaze.to`,
   `s3.appleby.cloud` — another name for the APLB server), treated as `https://`, which also lets
   them use the LAN mapping. Added after cdn.trailblaze.to hung ~15 h unnoticed (openbucket-go#33);
-  `/_health` needs openbucket-go#34.
+  `/_health` needs openbucket-go#34. `TestReporterLevels` pins the levels to the two alert rules
+  (silent = no `storage.health` at any level; unhealthy = `level = error`): healthy must stay
+  info. The ~9.5k `storage.health` errors in the week to 2026-12-24 were **not** a heartbeat at
+  the wrong level — every one was the *public* check of `https://cdn.appleby.cloud` refused by
+  netguard (`dial tcp 10.15.10.71:443: netguard: address not allowed`): from the API's host that
+  name resolved to the LAN proxy, not Cloudflare, so the hairpin check could never succeed. They
+  stopped at 18:11 UTC on 12-24 and the probe has been info since.
+- **Request telemetry (Monitor zone `appleby`):** `LoggingMiddleware` emits one
+  `http.request.end` per request — `method`, `path` (the **route template**, never the raw URI:
+  query strings carry object keys), `request_path`, `status_code`, `duration_ms`,
+  `response_bytes`, `client_ip`, `user_agent`, plus `error_message`/`error` when
+  `responder.SendError` answered (it records the reason on the writer). Level: **error** for 5xx,
+  **warn** for 4xx, **info** otherwise; an unmatched 404 is info with `path = "(unmatched)"`
+  (scanners). The router's NotFound/MethodNotAllowed handlers are wrapped in the same chain
+  (`middleware.Wrap`), since `r.Use` never runs for them. `/` and `/health` emit nothing. Each
+  request gets a `request_id`/`trace_id` (inbound `X-Request-ID`/`traceparent`/`X-Trace-ID` when
+  valid, else minted), echoed as `X-Request-ID`/`X-Trace-ID`, carried by every event emitted
+  while serving it and forwarded on SSO refreshes; `user_id` is set once `AuthMiddleware`
+  succeeds. `RecoverMiddleware` (inside Logging) turns a handler panic into a 500 and a
+  `panic.recovered` event (error, with `stacktrace`, `path`, `panic_type`).
+- **Monitor config:** `monitor.Init` gets `Zone` (`MONITOR_ZONE`, default `appleby`; go-monitor
+  checks it against the ingest URL at startup and logs a mismatch) and `SpoolDir`
+  (`MONITOR_SPOOL_DIR`; the image sets `/var/lib/monitor-spool`, owned by `appuser`), so unsent
+  events survive a Monitor outage and a restart. Ingest URL: `OB_MONITOR_INGEST_URL`, else
+  `MONITOR_INGEST_URL`, else the default above; key: `OB_MONITOR_INGEST_KEY`, else
+  `MONITOR_API_KEY`, else `MONITOR_APPLEBY_INGEST_KEY`. **Lattice stack 20 has no `MONITOR_*`
+  env and no spool volume yet**: mount a named volume at `/var/lib/monitor-spool` so the spool
+  also survives a redeploy (without it the spool lives in the container layer). The key and URL
+  already resolve from Keyring, so no secret needs to move into the stack env.
 - **Storage over the LAN:** `OB_STORAGE_INTERNAL_ENDPOINTS` lives in **Keyring**, granted to the
   `openbucket-api` token (id 1). Not in the Lattice env: the container/compose env returns the
   Keyring credentials masked, so rewriting it would clobber them. A plain env var would override
@@ -444,6 +475,9 @@ this service keeps its own users and no code or config names a specific provider
     user's role in Admin → Users if they should write.
   - *`Invalid expiration time` on presign* — a duration string was sent instead of seconds.
   - *Container healthy but routes 404* — an old image; the deploy step didn't run.
+  - *`storage.health` errors with `netguard: address not allowed: 10.15.10.71`* — the API's
+    host resolved a storage name to the LAN proxy (split-horizon DNS). Fix DNS on the host or
+    allowlist the address in `OB_STORAGE_ALLOWED_PRIVATE`; never weaken netguard.
   - *A slow console request* — read its `Server-Timing` (browser network panel) or the log
     line (`GET /core/v1/17/contents?prefix=hotels%2F 200 412ms`): `auth` is the DB/SSO check,
     `storage` the round trips to openbucket-go (through Cloudflare), the rest is this API.

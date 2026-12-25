@@ -35,6 +35,10 @@ environment variables.
 | `OB_ADMIN_PASSWORD`  | ``      | First-run bootstrap admin                                  |
 | `OB_STORAGE_INTERNAL_ENDPOINTS` | `` | `public=internal,…` LAN addresses for storage servers (allowlisted by the SSRF guard) |
 | `OB_STORAGE_ALLOWED_PRIVATE` | `` | Extra private IPs, CIDRs or hosts storage requests may reach; every other private, loopback or link-local address is refused (APL-250) |
+| `OB_MONITOR_INGEST_URL` / `MONITOR_INGEST_URL` | appleby ingest | Monitor events endpoint |
+| `OB_MONITOR_INGEST_KEY` / `MONITOR_API_KEY` | `` | Monitor ingest key; falls back to `MONITOR_APPLEBY_INGEST_KEY`. Empty: no events shipped |
+| `MONITOR_ZONE` | `appleby` | Zone go-monitor asserts at startup |
+| `MONITOR_SPOOL_DIR` | image: `/var/lib/monitor-spool` | Durable event spool; mount a volume there |
 
 ### SSO (optional)
 
