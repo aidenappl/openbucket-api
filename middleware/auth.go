@@ -59,6 +59,9 @@ func AuthMiddleware(next http.Handler) http.Handler {
 		endAuth := timing.Track(r.Context(), "auth")
 		proceed := func(r *http.Request) {
 			endAuth()
+			if id, ok := GetUserID(r.Context()); ok {
+				SetUser(w, id)
+			}
 			next.ServeHTTP(w, r)
 		}
 

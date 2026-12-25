@@ -25,6 +25,12 @@ COPY --from=builder /bin/app /app
 
 # Create non-root user
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+
+# Monitor's durable event spool, owned by appuser so a named volume mounted
+# here inherits it (AGENTS.md → Operations).
+RUN mkdir -p /var/lib/monitor-spool && chown appuser:appgroup /var/lib/monitor-spool
+ENV MONITOR_SPOOL_DIR=/var/lib/monitor-spool
+
 USER appuser
 
 # Set a default port environment variable

@@ -12,7 +12,33 @@ type ErrorResponse struct {
 	ErrorCode    int    `json:"error_code"`
 }
 
+// failureRecorder is the request middleware's writer (middleware.statusResponseWriter):
+// SendError hands it the reason so the request's http.request.end event carries it.
+type failureRecorder interface {
+	RecordFailure(message string, err error)
+}
+
+// recordFailure finds a failureRecorder under any wrapping writers (gzip).
+func recordFailure(w http.ResponseWriter, message string, err error) {
+	for w != nil {
+		if fr, ok := w.(failureRecorder); ok {
+			fr.RecordFailure(message, err)
+			return
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		w = u.Unwrap()
+	}
+}
+
 func SendError(w http.ResponseWriter, status int, errMessage string, err ...error) {
+	var cause error
+	if len(err) > 0 {
+		cause = err[0]
+	}
+	recordFailure(w, errMessage, cause)
 	if len(err) > 0 && err[0] != nil {
 		log.Println(status, " Error response:", errMessage, err[0].Error())
 	} else {
