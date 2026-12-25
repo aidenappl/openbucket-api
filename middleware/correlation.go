@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	monitor "github.com/aidenappl/go-monitor"
 	oidcsession "github.com/aidenappl/go-oidc-session"
 )
 
@@ -57,8 +58,16 @@ func traceIDFrom(r *http.Request) string {
 // ids, both for go-oidc-session (forwarded on SSO token refreshes to the IdP) and for
 // this service's own checkpoint log lines. Invalid ids are dropped.
 func correlatedContext(r *http.Request) context.Context {
-	rid := validCorrelationID(r.Header.Get("X-Request-ID"))
-	tid := validCorrelationID(traceIDFrom(r))
+	// LoggingMiddleware has put this request's ids (inbound when valid, else
+	// minted) on the context; fall back to the headers outside it.
+	rid := validCorrelationID(monitor.RequestID(r.Context()))
+	if rid == "" {
+		rid = validCorrelationID(r.Header.Get("X-Request-ID"))
+	}
+	tid := validCorrelationID(monitor.TraceID(r.Context()))
+	if tid == "" {
+		tid = validCorrelationID(traceIDFrom(r))
+	}
 	ctx := oidcsession.WithCorrelation(r.Context(), rid, tid)
 	if rid == "" && tid == "" {
 		return ctx

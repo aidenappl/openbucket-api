@@ -61,6 +61,13 @@ var (
 	// Monitor (zone appleby). Empty key: events go nowhere (stdout off).
 	MonitorIngestURL string
 	MonitorIngestKey string
+	// MonitorZone is the zone go-monitor asserts at startup (MONITOR_ZONE,
+	// default appleby): a mismatch with the ingest URL's zone is logged.
+	MonitorZone string
+	// MonitorSpoolDir is go-monitor's durable on-disk spool
+	// (MONITOR_SPOOL_DIR; the image sets /var/lib/monitor-spool). Empty keeps
+	// events in memory only, lost on restart.
+	MonitorSpoolDir string
 )
 
 // DefaultMonitorIngestURL is Monitor zone appleby's ingest endpoint.
@@ -131,10 +138,14 @@ func Init() {
 	// OB_MONITOR_INGEST_URL overrides it. The shared Keyring
 	// MONITOR_APPLEBY_INGEST_URL is not used: with it, every batch was
 	// rejected (404, then 401 with both the shared and a dedicated key).
-	MonitorIngestURL = ingestURL(getOr(ctx, "OB_MONITOR_INGEST_URL", DefaultMonitorIngestURL))
+	// The fleet-standard MONITOR_INGEST_URL / MONITOR_API_KEY (Lattice env)
+	// are honoured after the OB_ names.
+	MonitorIngestURL = ingestURL(getOr(ctx, "OB_MONITOR_INGEST_URL", getOr(ctx, "MONITOR_INGEST_URL", DefaultMonitorIngestURL)))
 	// This service's own ingest key wins over the shared one. Trimmed: a
 	// pasted value can carry a trailing newline.
-	MonitorIngestKey = strings.TrimSpace(getOr(ctx, "OB_MONITOR_INGEST_KEY", getOr(ctx, "MONITOR_APPLEBY_INGEST_KEY", "")))
+	MonitorIngestKey = strings.TrimSpace(getOr(ctx, "OB_MONITOR_INGEST_KEY", getOr(ctx, "MONITOR_API_KEY", getOr(ctx, "MONITOR_APPLEBY_INGEST_KEY", ""))))
+	MonitorZone = strings.TrimSpace(getOr(ctx, "MONITOR_ZONE", "appleby"))
+	MonitorSpoolDir = strings.TrimSpace(getOr(ctx, "MONITOR_SPOOL_DIR", ""))
 
 	fmt.Println("Connecting to Keyring... ✅ Done")
 }

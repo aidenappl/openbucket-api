@@ -37,12 +37,15 @@ func main() {
 		log.Printf("storage: %v", err)
 	}
 
-	// Monitor (zone appleby). Without a key, events are dropped silently.
+	// Monitor (zone appleby). Without a key, events are dropped silently. With
+	// a spool dir, unsent events survive a Monitor outage and a restart.
 	if err := monitor.Init(monitor.Config{
 		Service:       "openbucket-api",
 		Env:           "prod",
+		Zone:          env.MonitorZone,
 		IngestURL:     env.MonitorIngestURL,
 		APIKey:        env.MonitorIngestKey,
+		SpoolDir:      env.MonitorSpoolDir,
 		GzipEnabled:   true,
 		DisableStdout: true,
 	}); err != nil {
@@ -87,11 +90,20 @@ func main() {
 		w.Write([]byte("OK"))
 	}).Methods(http.MethodGet)
 
-	// Global middleware
-	r.Use(middleware.MaxBody)
-	r.Use(middleware.LoggingMiddleware)
-	r.Use(middleware.GzipMiddleware)
-	r.Use(middleware.CSRFMiddleware)
+	// Global middleware. LoggingMiddleware emits http.request.end;
+	// RecoverMiddleware sits inside it so a panic is still a 500 on that event.
+	global := []mux.MiddlewareFunc{
+		middleware.MaxBody,
+		middleware.LoggingMiddleware,
+		middleware.RecoverMiddleware,
+		middleware.GzipMiddleware,
+		middleware.CSRFMiddleware,
+	}
+	r.Use(global...)
+	// r.Use never runs for unmatched requests; wrap those handlers so they
+	// still produce an event (info, "(unmatched)").
+	r.NotFoundHandler = middleware.Wrap(http.NotFoundHandler(), global...)
+	r.MethodNotAllowedHandler = middleware.Wrap(middleware.MethodNotAllowed(), global...)
 
 	// ── Auth Endpoints (public) ──────────────────────────────────────────
 	r.HandleFunc("/auth/login", routers.HandleLogin).Methods(http.MethodPost)

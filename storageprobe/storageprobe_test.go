@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	monitor "github.com/aidenappl/go-monitor"
 	"github.com/aidenappl/openbucket-api/netguard"
 )
 
@@ -182,5 +183,28 @@ func TestNextDelayIsJittered(t *testing.T) {
 	}
 	if len(seen) < 2 {
 		t.Fatal("no jitter")
+	}
+}
+
+// TestReporterLevels pins storage.health to the Monitor alert rules: a healthy
+// check is info (the "probe silent" rule counts every storage.health event, at
+// any level), and only a run of FailThreshold failures is an error (the
+// "storage unhealthy" rule fires on level=error).
+func TestReporterLevels(t *testing.T) {
+	rec := monitor.StartRecording()
+	defer rec.Stop()
+	report := Reporter(NewTracker())
+	ok := Result{Endpoint: "https://cdn.example", Via: "lan", Status: 200}
+	bad := Result{Endpoint: "https://cdn.example", Via: "lan", Error: "timeout"}
+	for _, r := range []Result{ok, ok, bad, bad, ok} {
+		report(r)
+	}
+	var got []string
+	for _, e := range rec.Named("storage.health") {
+		got = append(got, e.Level)
+	}
+	want := []string{"info", "info", "warn", "error", "info"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("levels %v, want %v", got, want)
 	}
 }
